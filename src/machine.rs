@@ -1122,30 +1122,8 @@ impl Machine {
             // The Overbridge input: this block's 32 frames into the half of the
             // double buffer the mix reads now (the firmware prepared it, with
             // zeros when no host sends).
-            if let Some(l) = self.ob_link.as_mut() {
-                l.poll(&mut self.ob_in);
-                // Only while the USB MIDI input is short of USB_IN_HELD bytes (a Rytm not taking it leaves the
-                // rest in the link's bounded queue); without a queue all of it, dropped below.
-                let room = if p.usb_midi_queue != 0 {
-                    let held: usize = self.cpu.bus.io.usb_in.iter().map(Vec::len).sum();
-                    crate::oblink::USB_IN_HELD.saturating_sub(held)
-                } else {
-                    usize::MAX
-                };
-                let m = l.take_midi(room);
-                // The host's MIDI into the Rytm's USB MIDI input, as `Machine::usb_midi_send` (the window's "usb
-                // in" port) does, with or without a simulated USB host: usbhost.rs reads the MIDI streaming
-                // interface's bulk IN (0x81) only and models no MIDI OUT endpoint, so the OS's USB MIDI queue is
-                // the one way in either way.
-                if !m.is_empty() {
-                    if p.usb_midi_queue != 0 {
-                        self.cpu.bus.io.usb_midi_send(&m);
-                    } else if !l.midi_unrouted_logged {
-                        l.midi_unrouted_logged = true;
-                        eprintln!("overbridge link: host MIDI dropped: this build's profile has no USB MIDI queue (logged once)");
-                    }
-                }
-            }
+            self.link_poll();
+            let p = &self.prof;
             let usb_streaming = self.usb_host.as_ref().is_some_and(|h| h.streaming());
             // Frames this block needs that the link's host has not sent (a whole block when none came).
             if !usb_streaming && self.ob_in.len() < 32 {
@@ -1218,6 +1196,36 @@ impl Machine {
         true
     }
 
+    /// The Overbridge link: its new host and frames (into `ob_in`), and the host's MIDI into the box's USB MIDI input.
+    /// The Rytm's `voice_output_mix` calls it once a block; a box without that point (the A4) from the USB host's
+    /// microframes (`usb_microframes`), so its link's MIDI reaches it as well.
+    fn link_poll(&mut self) {
+        let p = &self.prof;
+        let Some(l) = self.ob_link.as_mut() else { return };
+        l.poll(&mut self.ob_in);
+        // Only while the USB MIDI input is short of USB_IN_HELD bytes (a Rytm not taking it leaves the
+        // rest in the link's bounded queue); without a queue all of it, dropped below.
+        let room = if p.usb_midi_queue != 0 {
+            let held: usize = self.cpu.bus.io.usb_in.iter().map(Vec::len).sum();
+            crate::oblink::USB_IN_HELD.saturating_sub(held)
+        } else {
+            usize::MAX
+        };
+        let m = l.take_midi(room);
+        // The host's MIDI into the box's USB MIDI input, as `Machine::usb_midi_send` (the window's "usb
+        // in" port) does, with or without a simulated USB host: usbhost.rs reads the MIDI streaming
+        // interface's bulk IN (0x81) only and models no MIDI OUT endpoint, so the OS's USB MIDI queue is
+        // the one way in either way.
+        if !m.is_empty() {
+            if p.usb_midi_queue != 0 {
+                self.cpu.bus.io.usb_midi_send(&m);
+            } else if !l.midi_unrouted_logged {
+                l.midi_unrouted_logged = true;
+                eprintln!("overbridge link: host MIDI dropped: this build's profile has no USB MIDI queue (logged once)");
+            }
+        }
+    }
+
     /// Run until the clock reaches `until` or something stops the machine.
     /// Run the simulated USB host for the microframes that are due.
     fn usb_microframes(&mut self) {
@@ -1263,6 +1271,10 @@ impl Machine {
                 }
             }
             self.usb_out(&midi);
+        }
+        // A box without the Rytm's mix point (the A4): its link's host and MIDI here, once a pass of microframes.
+        if self.prof.voice_output_mix == 0 && self.ob_link.is_some() {
+            self.link_poll();
         }
     }
 
