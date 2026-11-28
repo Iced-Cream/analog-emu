@@ -862,7 +862,7 @@ fn main() {
             b.peek32(0xFC0B_0140), b.peek32(0xFC0B_0144), b.peek32(0xFC0B_0148), b.peek32(0xFC0B_0184), b.peek32(0xFC0B_01A4),
             b.peek32(0xFC0B_01A8), b.peek32(0xFC0B_0158), b.peek32(0xFC0B_01C4));
         println!("usb host: streaming={} {:?}", h.streaming(), h.stats);
-        if h.device_stack && !h.from_rytm.is_empty() {
+        if (h.device_stack || h.follow_config) && !h.from_rytm.is_empty() {
             let mut peak = [0u32; dtemu::usbhost::OB_CHANNELS];
             for fr in &h.from_rytm {
                 for (p, x) in peak.iter_mut().zip(fr) {

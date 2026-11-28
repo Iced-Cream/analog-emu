@@ -876,17 +876,22 @@ impl Bus {
                 // The A4's codec (docs/A4-PORT.md section 12) [measured slots,
                 // inferred levels]: RX 0..3 each voice's signal before its VCA
                 // (the OS scales it by the voice's level and its sends),
-                // RX 4/5 EXT IN L/R, 6/7 unused here; TX 4/5 the effects'
-                // return L/R, mixed with the analog dry path.
+                // RX 4/5 the main output L/R sampled back, RX 7/6 EXT IN L/R
+                // (the input stage copies RX 4, 5, 7, 6 into its frame words
+                // 0, 1, 6, 7: the Overbridge IN order MAIN L R, tracks, INPUT
+                // L R, and the effects take words 2..7 as their sources);
+                // TX 4/5 the effects' return plus the host's Overbridge MAIN
+                // L/R, mixed with the analog dry path.
                 let o = (a4.frame_addr as usize) & (SRAM_SIZE - 1);
                 let out = a4.frame(&self.sram[o..o + crate::a4voice::FRAME_LEN]);
                 let ext = self.io.ssi.ext_in.pop_front().unwrap_or((0.0, 0.0));
                 let w = |x: f32| (x.clamp(-1.0, 1.0) * crate::a4voice::RX_SCALE) as i32;
-                let s = out.send;
-                self.io.ssi.input.extend([w(s[0]), w(s[1]), w(s[2]), w(s[3]), w(ext.0), w(ext.1), 0, 0]);
                 let tx = &self.io.ssi.tx_last;
                 let ret = |x: i32| x as f32 / 8_388_608.0 * crate::a4voice::RETURN_GAIN;
                 let mix = (out.mix.0 + ret(tx[4]), out.mix.1 + ret(tx[5]));
+                let m = |x: f32| (x.clamp(-1.0, 1.0) * crate::a4voice::MAIN_IN_SCALE) as i32;
+                let s = out.send;
+                self.io.ssi.input.extend([w(s[0]), w(s[1]), w(s[2]), w(s[3]), m(mix.0), m(mix.1), w(ext.1), w(ext.0)]);
                 self.io.ssi.voices.push_back(mix);
                 if self.io.ssi.voices.len() > 48_000 {
                     self.io.ssi.voices.pop_front();

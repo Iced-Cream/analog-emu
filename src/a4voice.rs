@@ -34,6 +34,10 @@ pub const FRAME_LEN: usize = 200;
 pub const RX_SCALE: f32 = 4_194_304.0;
 /// The effects' return against the dry mix [inferred].
 pub const RETURN_GAIN: f32 = 1.0;
+/// The main output sampled back into RX 4/5 (Overbridge IN MAIN L/R): full scale, inverted. A contributor's A4 MKII
+/// returns the host's Overbridge MAIN OUT on MAIN IN 21.6 dB down and inverted [measured, ASIO loopback]; the OS puts
+/// that host signal on TX 4/5 about 21 dB down (OS 1.56, emulator), so the path back is about unity [inferred].
+pub const MAIN_IN_SCALE: f32 = -8_388_608.0;
 
 const FS: f32 = 48_000.0;
 /// The frequency word is a 32-bit NCO increment at 24.576 MHz (512 x 48 kHz):

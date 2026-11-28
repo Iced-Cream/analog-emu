@@ -1235,6 +1235,10 @@ impl Machine {
             self.usb_host.as_mut().unwrap().device_stack = true;
             self.set_usb_midi_real(true);
         }
+        // The A4 MKII: the Rytm's fixed host, but the configuration its USB CONFIG mode offers (usbhost.rs).
+        if self.prof.device == Device::A4Mk2 && self.usb_host.as_ref().is_some_and(|h| !h.follow_config) {
+            self.usb_host.as_mut().unwrap().follow_config = true;
+        }
         let Some(h) = self.usb_host.as_mut() else { return };
         let io = &mut self.cpu.bus.io;
         if io.usb_uframe.is_none() {

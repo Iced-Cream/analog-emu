@@ -266,6 +266,12 @@ pub struct UsbHost {
     /// Read the configuration descriptor and follow the firmware on and off
     /// the bus (module comment). Set by `Machine::usb_microframes`.
     pub device_stack: bool,
+    /// Only the configuration half of `device_stack`: read the configuration descriptor for the Overbridge
+    /// alternates and packet sizes, and enumerate again when the firmware leaves the bus and returns (a USB CONFIG
+    /// change); MIDI and the rest stay as the fixed host's. Set for the A4 MKII (`Machine::usb_microframes`), whose
+    /// OVERBRIDGE mode offers 256 B / 8-channel IN and 200 B / 6-channel OUT blocks, and whose USB CONFIG change
+    /// drops USBCMD.RS (0x40004c02, OS 1.56) and sets it again 30 timer ticks later with the new mode (0x40004b14).
+    pub follow_config: bool,
     /// The host -> device packet of the Overbridge stream and its channels:
     /// the Rytm's 368 and 12 unless the descriptor says otherwise.
     out_block: usize,
@@ -344,6 +350,7 @@ impl UsbHost {
             gpt: [None, None],
             cdc: false,
             device_stack: false,
+            follow_config: false,
             out_block: OB_BLOCK,
             in_block: OB_BLOCK,
             in_channels: OB_CHANNELS,
@@ -433,7 +440,7 @@ impl UsbHost {
             self.stats.midi_asleep += 1;
             return;
         }
-        if self.device_stack {
+        if self.device_stack || self.follow_config {
             // RS off is the firmware's pull-up gone (a USB CONFIG change, 0x4000601a on the Digitakt): a real host
             // sees a disconnect, then a new device when RS comes back, and enumerates it again.
             if running {
@@ -719,8 +726,13 @@ impl UsbHost {
                 self.queue.push_front([0x80, 6, 0, 2, 0, 0, t[0], t[1]]);
             } else {
                 self.config_desc = c.got.clone();
-                if self.device_stack {
+                if self.device_stack || self.follow_config {
                     let info = parse_config(&c.got);
+                    if self.follow_config {
+                        // Each mode's own blocks: none offered (USB MIDI) leaves the Rytm's sizes, unused.
+                        (self.in_block, self.in_channels) = (OB_BLOCK, OB_CHANNELS);
+                        (self.out_block, self.out_channels) = (OB_BLOCK, OB_CHANNELS);
+                    }
                     if info.ob_out_packet > 32 {
                         self.out_block = info.ob_out_packet;
                         self.out_channels = (info.ob_out_packet - 32) / (4 * OB_FRAMES_PER_BLOCK);
