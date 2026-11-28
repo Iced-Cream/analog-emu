@@ -269,6 +269,10 @@ pub struct UsbHost {
     /// The host -> device packet of the Overbridge stream and its channels:
     /// the Rytm's 368 and 12 unless the descriptor says otherwise.
     out_block: usize,
+    /// The device -> host block and its channels: the Rytm's 368 B / 12, an A4's 256 B / 8 (its configuration's
+    /// alternate 3 IN packet). Its frames go out 12 wide with the device's channels first (the rest zero).
+    in_block: usize,
+    in_channels: usize,
     out_channels: usize,
     /// MIDI to the device: USB-MIDI packets for bulk OUT 0x01 (`midi_send`).
     midi_to_device: VecDeque<u8>,
@@ -341,6 +345,8 @@ impl UsbHost {
             cdc: false,
             device_stack: false,
             out_block: OB_BLOCK,
+            in_block: OB_BLOCK,
+            in_channels: OB_CHANNELS,
             out_channels: OB_CHANNELS,
             midi_to_device: VecDeque::new(),
             packer: MidiPacker::default(),
@@ -719,6 +725,10 @@ impl UsbHost {
                         self.out_block = info.ob_out_packet;
                         self.out_channels = (info.ob_out_packet - 32) / (4 * OB_FRAMES_PER_BLOCK);
                     }
+                    if info.ob_in_packet > 32 && info.ob_in_packet <= OB_BLOCK {
+                        self.in_block = info.ob_in_packet;
+                        self.in_channels = (info.ob_in_packet - 32) / (4 * OB_FRAMES_PER_BLOCK);
+                    }
                     self.say(&format!("configuration: {info:?}"));
                     self.queue.push_back([0x00, 9, 1, 0, 0, 0, 0, 0]);
                     for (i, a) in info.alts {
@@ -860,7 +870,7 @@ impl UsbHost {
             let td = Self::next_dtd(bus, qh);
             if td & 1 == 0 {
                 let total = ((bus.peek32((td & !0x1F) + 4) >> 16) & 0x7FFF) as usize;
-                self.in_budget += OB_BLOCK;
+                self.in_budget += self.in_block;
                 if total > self.in_budget {
                     return self.stream_out(bus, to_rytm);
                 }
@@ -873,16 +883,17 @@ impl UsbHost {
             if self.log && self.stats.in_transfers <= 4 {
                 eprintln!("usb host: IN {} bytes: {:02x?}", b.len(), &b[..b.len().min(80)]);
             }
-            for blk in b.chunks(OB_BLOCK) {
+            let (in_block, in_channels) = (self.in_block, self.in_channels);
+            for blk in b.chunks(in_block) {
                 // Rytm -> host blocks start 0x0700 (host -> Rytm: 0x07ff) [measured].
-                if blk.len() < OB_BLOCK || blk[0] != 0x07 {
+                if blk.len() < in_block || blk[0] != 0x07 {
                     self.stats.bad_blocks += 1;
                     continue;
                 }
                 for f in 0..OB_FRAMES_PER_BLOCK {
                     let mut fr = [0i32; OB_CHANNELS];
-                    for (c, x) in fr.iter_mut().enumerate() {
-                        let o = 32 + 4 * (f * OB_CHANNELS + c);
+                    for (c, x) in fr.iter_mut().take(in_channels).enumerate() {
+                        let o = 32 + 4 * (f * in_channels + c);
                         *x = i32::from_be_bytes([blk[o], blk[o + 1], blk[o + 2], blk[o + 3]]);
                     }
                     self.from_rytm.push_back(fr);
