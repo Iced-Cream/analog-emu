@@ -593,6 +593,7 @@ impl Machine {
         if p.device == Device::A4Mk1 && std::env::var_os("DTEMU_NO_ANALOG").is_none() {
             let mut v = crate::a4voice::A4Voices::default();
             v.frame_addr = 0x8000_32B0;
+            v.mk2_rx = false;
             bus.a4 = Some(v);
         }
         // DTRR's reset value is 0xFFFFFFFF (MCF54418RM): the OS runs DTIM0 and

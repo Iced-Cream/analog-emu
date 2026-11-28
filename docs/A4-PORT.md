@@ -544,8 +544,26 @@ level code at `0x400fa654..`, index = voice), into buffer words 2..5; RX 4, 5, 6
 are copied unscaled into words 0, 1, 7, 6. The gains are 0 with no note and about
 0.24 (Q31 0x1f0e8280) while a note on T1 sustains, unchanged by the send levels: a
 digital copy of each voice's VCA level. So RX 0..3 = voice 1..4's signal before its
-VCA [inferred from the gain], and RX 4/5 are EXT IN L/R [inferred: the only other
-stereo audio source; not probed through the FX track's EXT IN sends]; 6/7 unknown.
+VCA [inferred from the gain].
+
+**RX 4..7 (2026-11-28) [traced]:** in OVERBRIDGE mode the audio ISR sends that buffer
+as the Overbridge IN block (`0x40103ec2`: `0x4007d76e` then `0x40006496(buffer, 0,
+32)`, which copies 32 bytes a frame), whose channels are MAIN L, MAIN R, tracks 1..4,
+INPUT L, INPUT R; and the effects (`0x400fe73c`) take words 2..7 as their six sources
+(the four voices and the two inputs), never words 0/1. So RX 4/5 are the main output
+sampled back (MAIN L/R) and RX 7/6 are EXT IN L/R (earlier this section read RX 4/5
+as EXT IN). Checked in the emulator: EXT IN on RX 4/5 came out as Overbridge MAIN.
+
+**USB CONFIG [traced]:** boot (`0x40105fb6`) reads the setting byte `0x4045c8c0`
+(`0x400f7102`: 0 USB MIDI -> mode 4, 1 OVERBRIDGE -> 7, 2 USB AUDIO/MIDI -> 6; fresh
+globals set 0) and calls `0x40005a84(mode)`. A menu change (`0x40005a48`) drops
+USBCMD.RS (`0x40004c02`) and the 4-tick soft timer sets it again about 30 runs later
+with the new mode (`0x400059f8` -> `0x40004b14`); the setting is kept by the power-off
+save. The simulated host follows that on the A4 MKII (`UsbHost::follow_config`):
+`dtboot --press` GLOBAL, UP x12, DOWN x7, YES, UP x4, DOWN, YES, UP x3, YES selects
+OVERBRIDGE (1935:0b47, 256 B / 8 IN, 200 B / 6 OUT), and `--power-off` keeps it for
+the next boot. The host's OVERBRIDGE MAIN L comes out on TX 4 about 21 dB down (a
+contributor's unit returns it on MAIN IN 21.6 dB down, inverted).
 
 **Output [measured]**: TX 4/5 carry the effects' return L/R: with a probe in RX 0, a
 held note on T1 and DEL send 127 they fill with echoes; zero otherwise. TX 3 is a
@@ -554,7 +572,8 @@ noise generator that feeds the voices [inferred]); TX 2 shows a short blip at a
 note-on; TX 0, 1, 6, 7 stay 0 here.
 
 **Model** (`bus.rs`, `a4voice::Out`): each voice's modelled signal before the VCA
-goes to RX 0..3 at half scale (`RX_SCALE`), `ext_in` to RX 4/5, and TX 4/5 (the
+goes to RX 0..3 at half scale (`RX_SCALE`), the main mix to RX 4/5 (`MAIN_IN_SCALE`,
+inverted) and `ext_in` to RX 7/6 (the A4 MKI keeps `ext_in` on RX 4/5), and TX 4/5 (the
 previous DAC frame) are added to the dry mix at unity (`RETURN_GAIN`). Both levels
 are [inferred]. The window and `dtboot --analog-wav` play it.
 
@@ -566,7 +585,7 @@ Checked [measured, headless; T1 note C4 for 60 ms, sends by CC 91/92/93 on ch 1]
 - REV 127: a tail after the note (window rms 695, 447, 451, 285 .. decaying to
   silence in about 1.2 s); dry alone stops within 100 ms.
 
-Open: TX 0..2, 6, 7 and RX 6/7; whether the real ADC taps the voice before or after
+Open: TX 0..2, 6, 7; whether the real ADC taps the voice before or after
 the overdrive/multimode; the return's level against the dry path; using TX 3 as
 the voices' noise source.
 

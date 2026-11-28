@@ -891,7 +891,11 @@ impl Bus {
                 let mix = (out.mix.0 + ret(tx[4]), out.mix.1 + ret(tx[5]));
                 let m = |x: f32| (x.clamp(-1.0, 1.0) * crate::a4voice::MAIN_IN_SCALE) as i32;
                 let s = out.send;
-                self.io.ssi.input.extend([w(s[0]), w(s[1]), w(s[2]), w(s[3]), m(mix.0), m(mix.1), w(ext.1), w(ext.0)]);
+                if a4.mk2_rx {
+                    self.io.ssi.input.extend([w(s[0]), w(s[1]), w(s[2]), w(s[3]), m(mix.0), m(mix.1), w(ext.1), w(ext.0)]);
+                } else {
+                    self.io.ssi.input.extend([w(s[0]), w(s[1]), w(s[2]), w(s[3]), w(ext.0), w(ext.1), 0, 0]);
+                }
                 self.io.ssi.voices.push_back(mix);
                 if self.io.ssi.voices.len() > 48_000 {
                     self.io.ssi.voices.pop_front();

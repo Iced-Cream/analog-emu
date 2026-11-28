@@ -161,6 +161,9 @@ pub struct A4Voices {
     /// on the A4 MKI OS 1.56 (`0x400f64be` hands it to the frame builder
     /// `0x40061b08`, which packs the same 100 words) [measured].
     pub frame_addr: u32,
+    /// The A4 MKII's receive slots: RX 4/5 the main output sampled back, RX 7/6 EXT IN L/R (`Bus`, docs/A4-PORT.md
+    /// section 12). Off (the A4 MKI, untraced): RX 4/5 EXT IN L/R, 6/7 zero, as before.
+    pub mk2_rx: bool,
 }
 
 /// One codec frame's worth of the model.
@@ -174,7 +177,7 @@ pub struct Out {
 
 impl Default for A4Voices {
     fn default() -> Self {
-        A4Voices { v: [Voice::default(); 4], noise: 0x1234_5678, frame_addr: FRAME_ADDR }
+        A4Voices { v: [Voice::default(); 4], noise: 0x1234_5678, frame_addr: FRAME_ADDR, mk2_rx: true }
     }
 }
 
