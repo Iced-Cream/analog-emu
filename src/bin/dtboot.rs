@@ -116,6 +116,8 @@ Environment:
   DTEMU_DSP_PROFILE=1  (Syntakt) sample the second CPU's PCs; the hottest are listed
   DTBOOT_LEDS          (=rgb: also each LED's colour) print the LED selector byte of each group at the end
   DTBOOT_PEEK=A,B,..   print those words (hex addresses) on each status line
+  DTBOOT_OB_PEAKS      on each status line, the Overbridge stream's peak per channel (IN from the device,
+                       OUT to it) since the last one, in dBFS
   DTBOOT_STEPS         after each key release, settle 40M and show the screen
                        (as PNGs in DTBOOT_PNG_DIR if set)
   DTBOOT_TURN_PNG=DIR  a PNG after each turn, DTBOOT_TURN_SETTLE (3M) later
@@ -694,6 +696,20 @@ fn main() {
             t0.elapsed().as_secs_f64(),
             m.counters.iter().map(|(a, n)| format!("{a:08x}:{n}")).collect::<Vec<_>>().join(" ")
         );
+        if std::env::var_os("DTBOOT_OB_PEAKS").is_some() {
+            // The Overbridge stream's peak per channel since the last status line, as dB below full scale.
+            if let Some(h) = m.usb_host.as_mut() {
+                let db = |p: &[u32]| -> String {
+                    p.iter()
+                        .map(|&x| if x == 0 { "-".into() } else { format!("{:.0}", 20.0 * (x as f64 / 2_147_483_648.0).log10()) })
+                        .collect::<Vec<String>>()
+                        .join(" ")
+                };
+                println!("ob peaks dBFS: in [{}] out [{}]", db(&h.stats.peak_in), db(&h.stats.peak_out));
+                h.stats.peak_in = [0; dtemu::usbhost::OB_CHANNELS];
+                h.stats.peak_out = [0; dtemu::usbhost::OB_CHANNELS];
+            }
+        }
         if let Ok(list) = std::env::var("DTBOOT_PEEK") {
             // DTBOOT_PEEK=ADDR,ADDR,...: those words (hex) on each status line
             let w: Vec<String> = list

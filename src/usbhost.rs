@@ -317,6 +317,10 @@ pub struct UsbStats {
     /// Host restarts (`gone` windows left) and enumerations completed.
     pub restarts: u64,
     pub enumerations: u64,
+    /// Peak magnitude per channel of the Overbridge frames received from the device (IN) and sent to it (OUT) since
+    /// the caller last cleared them (dtboot's DTBOOT_OB_PEAKS).
+    pub peak_in: [u32; OB_CHANNELS],
+    pub peak_out: [u32; OB_CHANNELS],
 }
 
 impl Default for UsbHost {
@@ -907,6 +911,7 @@ impl UsbHost {
                     for (c, x) in fr.iter_mut().take(in_channels).enumerate() {
                         let o = 32 + 4 * (f * in_channels + c);
                         *x = i32::from_be_bytes([blk[o], blk[o + 1], blk[o + 2], blk[o + 3]]);
+                        self.stats.peak_in[c] = self.stats.peak_in[c].max(x.unsigned_abs());
                     }
                     self.from_rytm.push_back(fr);
                     self.stats.in_frames += 1;
@@ -962,6 +967,7 @@ impl UsbHost {
                     }
                 };
                 for (c, x) in fr.iter().take(out_channels).enumerate() {
+                    self.stats.peak_out[c] = self.stats.peak_out[c].max(x.unsigned_abs());
                     let o = 32 + 4 * (f * out_channels + c);
                     blk[o..o + 4].copy_from_slice(&x.to_be_bytes());
                 }
