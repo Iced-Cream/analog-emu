@@ -601,7 +601,8 @@ impl Bus {
             if o + n > lo && o < hi {
                 self.watch_hits += 1;
                 if self.watch_log.len() < 4096 {
-                    self.watch_log.push((self.pc, a, n, v));
+                    // An eDMA write is logged with bit 0 of the PC set (PCs are even).
+                    self.watch_log.push((self.pc | self.in_dma as u32, a, n, v));
                 }
             }
         }
