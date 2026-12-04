@@ -851,6 +851,18 @@ impl Machine {
             }
         };
         m.cpu.bus.spi = Some(flash);
+        // A software reset resets the CPU and its modules, not the board: the
+        // USB PHY keeps its state (usbdev.rs, `Ulpi`), and the DDR its content
+        // where the new OS does not write. Carried: on the Rytm MKII, the area
+        // its OS never writes (elekloader's profile, "big", measured with a
+        // DDR canary on 1.74), 0x47938000..0x47FFF000.
+        m.cpu.bus.io.ulpi = self.cpu.bus.io.ulpi.clone();
+        if self.is_rytm() && m.is_rytm() {
+            let (lo, hi) = (0x0793_8000usize, 0x07FF_F000usize);
+            if self.cpu.bus.ddr.len() >= hi && m.cpu.bus.ddr.len() >= hi {
+                m.cpu.bus.ddr[lo..hi].copy_from_slice(&self.cpu.bus.ddr[lo..hi]);
+            }
+        }
         if maintenance {
             if let Some(flag) = m.set_test_mode() {
                 m.note(format!("reboot into test mode (0xB0B0DADA at 0x48000000): boot flag 0x{flag:x}"));

@@ -425,6 +425,8 @@ pub struct UsbHost {
     packer: MidiPacker,
     /// RS seen set since the last bus reset (`device_stack`).
     was_running: bool,
+    /// Said once: VBUS is there but the PHY is asleep.
+    phy_quiet: bool,
     /// Read MIDI IN only every this many microframes, one dTD a time (a host
     /// that drains slower than the device sends); 0: as before, up to 8 a
     /// microframe. `--usb-host-midi-every N`.
@@ -509,6 +511,7 @@ impl UsbHost {
             midi_to_device: VecDeque::new(),
             packer: MidiPacker::default(),
             was_running: false,
+            phy_quiet: false,
             midi_every: 0,
             ack: None,
             cdc_to_device: VecDeque::new(),
@@ -621,10 +624,19 @@ impl UsbHost {
                 let p = bus.peek32(PORTSC1) & !(1 | (1 << 2));
                 bus.poke32(PORTSC1, p);
                 self.stats.detaches += 1;
-                self.say("device left the bus");
+                let pull = if bus.io.ulpi.pullup { "on" } else { "off" };
+                self.say(&format!("device left the bus (PHY pull-up {pull})"));
             }
         }
         match self.phase {
+            Phase::Idle if bus.io.ulpi.asleep => {
+                // The PHY is in low-power mode: it sends no RxCmd, so the
+                // controller never learns of VBUS (usbdev.rs, `Ulpi`).
+                if !self.phy_quiet {
+                    self.phy_quiet = true;
+                    self.say("VBUS on, the PHY asleep: no session seen");
+                }
+            }
             Phase::Idle => {
                 // Cable in: VBUS valid (B session) and its interrupt.
                 let otg = bus.peek32(OTGSC) | OTG_BSV | OTG_AVV | OTG_ASV | OTG_BSE | OTG_BSVIS;

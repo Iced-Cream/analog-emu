@@ -909,8 +909,16 @@ impl Bus {
         }
         if crate::usbdev::is_usb(a) {
             let base = a & !0x3FFF;
+            if a & 0x3FFF == crate::usbdev::ULPI_VIEWPORT && size == 4 {
+                return self.io.ulpi.vp_read();
+            }
             let cmd = self.plain_read(base + 0x140, 4);
-            if let Some(v) = crate::usbdev::read(a & 0x3FFF, size, |o| if o == 0x140 { cmd } else { 0 }) {
+            let sts = self.plain_read(base + 0x144, 4);
+            if let Some(v) = crate::usbdev::read(a & 0x3FFF, size, |o| match o {
+                0x140 => cmd,
+                0x144 => sts,
+                _ => 0,
+            }) {
                 return v;
             }
         }
@@ -962,6 +970,16 @@ impl Bus {
         }
         if crate::usbdev::is_usb(a) {
             let base = a & !0x3FFF;
+            if a & 0x3FFF == crate::usbdev::ULPI_VIEWPORT && size == 4 {
+                let now = self.io.now;
+                self.io.ulpi.vp_write(v, now);
+                return;
+            }
+            if a & 0x3FFF == 0x140 && size == 4 {
+                let was = self.plain_read(base + 0x140, 4) & 1 != 0;
+                let now = self.io.now;
+                self.io.ulpi.run_bit(was, v & 1 != 0, now);
+            }
             let plain: Vec<u32> = (0..0x80).map(|k| self.plain_read(base + 0x100 + 4 * k, 4)).collect();
             let get = |o: u32| if (0x100..0x300).contains(&o) { plain[((o - 0x100) / 4) as usize] } else { 0 };
             if let Some(ws) = crate::usbdev::write(a & 0x3FFF, size, v, get) {

@@ -734,6 +734,13 @@ fn main() {
         if let Stop::Reset = stop {
             let at = m.now();
             println!("[{at:>12}] reset (RCR SOFTRST) at pc=0x{:08x}", m.cpu.pc);
+            {
+                let u = &m.cpu.bus.io.ulpi;
+                for (t, s) in u.log.iter().rev().take(16).collect::<Vec<_>>().into_iter().rev() {
+                    println!("[{t:>12}]   usb phy: {s}");
+                }
+                println!("[{at:>12}] {}", u.summary(at, m.cpu.bus.io.ips));
+            }
             if let Some(f) = m.cpu.bus.spi.as_ref() {
                 println!("{}", f.summary());
             }

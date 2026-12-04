@@ -234,6 +234,9 @@ pub struct Io {
     #[serde(default)]
     pub dtin_hz: f64,
     pub uart8: Uart,
+    /// The USB PHY behind the controller's ULPI viewport (usbdev.rs).
+    #[serde(default)]
+    pub ulpi: crate::usbdev::Ulpi,
     pub panel: crate::panel::PanelMcu,
     pub uart9: Uart,
     /// MIDI waiting to arrive on UART9, the Rytm's DIN MIDI port (31250 baud,
@@ -336,6 +339,7 @@ impl Io {
             dtim: Default::default(),
             dtin_hz: 0.0,
             uart8: Uart::default(),
+            ulpi: crate::usbdev::Ulpi::default(),
             panel: Default::default(),
             uart9: Uart::default(),
             midi_in: VecDeque::new(),
