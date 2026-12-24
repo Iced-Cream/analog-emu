@@ -102,10 +102,13 @@ pub struct Machine {
     pub heap_probe: Option<HeapProbe>,
     /// The force a pad press reports (0..255; the OS ignores 10 and below).
     pub pad_force: u8,
-    /// While the idle task is posting a USB MIDI message (`feed_usb_midi`): its
-    /// stack pointer before the call, and the arguments pushed (2 for
-    /// `queue_send`, then 1 for `sem_post`), popped when it is back.
-    usb_call: Option<(u32, u32)>,
+    /// While a USB MIDI message is being handed over (`feed_usb_midi`).
+    usb_call: Option<UsbCall>,
+    /// No new hand-over starts (`finish_usb_call`).
+    usb_hold: bool,
+    /// USB MIDI messages handed over: at the USB interrupt's level, and at the
+    /// idle task's own (the source not confirmed, or not set up by the OS yet).
+    pub usb_fed: (u64, u64),
     /// The USB audio buffer the last receive-buffer copy wrote (read on the
     /// next call, when that copy is complete).
     usb_audio_last: Option<u32>,
@@ -142,6 +145,29 @@ pub struct Machine {
     pub dsp_stats: DspStats,
     /// Keep the DSP's rendered blocks (`dsp_take_capture`).
     pub dsp_capture: bool,
+}
+
+/// A USB MIDI hand-over under way: a call pushed onto the idle task's stack.
+struct UsbCall {
+    /// The stack pointer before the call, and the arguments pushed (2 for
+    /// `queue_send`, then 1 for `sem_post`), popped when it is back.
+    sp: u32,
+    args: u32,
+    /// Made at an interrupt's level: what its return restores, SR and the
+    /// registers a call may change (D0, D1, A0, A1).
+    saved: Option<(u16, [u32; 4])>,
+}
+
+/// What `feed_usb_midi` did.
+#[derive(PartialEq)]
+enum Feed {
+    /// Nothing to hand over now.
+    Idle,
+    /// The CPU was redirected into the OS's own function.
+    Call,
+    /// A hand-over at an interrupt's level is over and the idle loop's state is
+    /// back: a task switch it asked for is taken before anything else.
+    Done,
 }
 
 /// What the Syntakt's second CPU did.
@@ -241,6 +267,8 @@ impl Machine {
             heap_probe: None,
             pad_force: 100,
             usb_call: None,
+            usb_hold: false,
+            usb_fed: (0, 0),
             usb_audio_last: None,
             ob_in: std::collections::VecDeque::new(),
             ob_link: None,
@@ -909,40 +937,65 @@ impl Machine {
     }
 
     /// Called in the idle loop at `pc`: post the next waiting USB MIDI message
-    /// to the OS's USB MIDI queue as the USB driver would, as a chain of blocks
-    /// from the MIDI pool handed to `queue_send`. The idle task makes the call
-    /// (its frame is pushed here, returning to `pc`), so the queue's semaphore
-    /// wakes the MIDI task the firmware's own way. No task can be inside the
-    /// pool's allocator while the idle task runs. -> true when the CPU was
-    /// redirected.
-    fn feed_usb_midi(&mut self, pc: u32) -> bool {
-        let p = &self.prof;
-        if let Some((sp0, args)) = self.usb_call {
-            if self.cpu.a[7] != sp0 - 4 * args {
-                return false; // not back yet
+    /// to the OS's USB MIDI queue, as a chain of blocks from the MIDI pool
+    /// handed to `queue_send`, then `sem_post`. The calls are pushed onto the
+    /// idle task's stack, returning to `pc`, so the queue's semaphore wakes the
+    /// MIDI task the firmware's own way. No task can be inside the pool's
+    /// allocator while the idle task runs.
+    ///
+    /// They run at the level the OS gave the interrupt that finishes the USB
+    /// driver's transfers (`Profile::usb_soft_irq`), read from the interrupt
+    /// controller at each message, and only where that interrupt could be
+    /// taken. So the task switch they ask for (PIT0, level 1) waits until the
+    /// idle loop's SR, stack and registers are back, and interrupts the idle
+    /// task in its loop, where the firmware's CPU meters look for it.
+    ///
+    /// A stand-in: on a unit that interrupt only queues the packet, and a task
+    /// then unpacks it and makes these two calls. That unpacking is not run here
+    /// and so counts nowhere in the CPU load. Running the OS's own task instead
+    /// means posting it the packet job (USB MIDI packets, one transfer at a
+    /// time) at this level; it would add the unpacking's load and its delay.
+    ///
+    /// Where the source is not confirmed, or the OS has not set it up, the calls
+    /// are the idle task's own, at its level.
+    fn feed_usb_midi(&mut self, pc: u32) -> Feed {
+        if let Some(call) = self.usb_call.take() {
+            if self.cpu.a[7] != call.sp - 4 * call.args {
+                self.usb_call = Some(call);
+                return Feed::Idle; // not back yet
             }
-            self.cpu.a[7] = sp0;
-            self.usb_call = None;
-            if args == 2 {
+            self.cpu.a[7] = call.sp;
+            if call.args == 2 {
                 // Queued; now wake the MIDI task: sem_post(midi_event).
-                let bus = &mut self.cpu.bus;
-                bus.poke32(sp0 - 4, p.midi_event);
-                bus.poke32(sp0 - 8, pc);
-                self.cpu.a[7] = sp0 - 8;
-                self.cpu.pc = p.sem_post;
-                self.usb_call = Some((sp0, 1));
-                return true;
+                self.usb_push_call(self.prof.sem_post, &[self.prof.midi_event], pc, call.saved);
+                return Feed::Call;
             }
+            if let Some((sr, [d0, d1, a0, a1])) = call.saved {
+                self.usb_fed.0 += 1;
+                self.cpu.set_sr(sr);
+                (self.cpu.d[0], self.cpu.d[1]) = (d0, d1);
+                (self.cpu.a[0], self.cpu.a[1]) = (a0, a1);
+                return Feed::Done;
+            }
+            self.usb_fed.1 += 1;
         }
+        if self.usb_hold {
+            return Feed::Idle;
+        }
+        let p = &self.prof;
         let (q, pool, map) = (p.usb_midi_queue, p.midi_pool, p.midi_pool_map);
         if q == 0 || self.cpu.bus.io.usb_in.is_empty() {
-            return false;
+            return Feed::Idle;
+        }
+        let level = p.usb_soft_irq.and_then(|(c, s)| self.cpu.bus.io.source_level(c, s));
+        if level.is_some_and(|l| self.cpu.ipl() >= l) {
+            return Feed::Idle; // the interrupt could not be taken here
         }
 
         let bus = &mut self.cpu.bus;
         // Queue: count at +4, index mask at +16.
         if bus.peek32(q + 4) >= bus.peek32(q + 16) || bus.peek32(p.midi_pool_sem) == 0 {
-            return false;
+            return Feed::Idle;
         }
         let msg = bus.io.usb_in.front().unwrap().clone();
         if msg.first().is_some_and(|&b| b != 0xF0) && p.midi_short_ring != 0 {
@@ -958,15 +1011,8 @@ impl Machine {
             s[3] = msg.len().min(3) as u8;
             bus.poke_bytes(slot, &s);
             bus.io.usb_in.pop_front();
-            let sp = self.cpu.a[7];
-            let bus = &mut self.cpu.bus;
-            bus.poke32(sp - 4, slot);
-            bus.poke32(sp - 8, q);
-            bus.poke32(sp - 12, pc);
-            self.cpu.a[7] = sp - 12;
-            self.cpu.pc = p.queue_send;
-            self.usb_call = Some((sp, 2));
-            return true;
+            self.usb_queue_send(slot, pc, level);
+            return Feed::Call;
         }
         let need = msg.len().div_ceil(152);
         let mut free = Vec::new();
@@ -982,7 +1028,7 @@ impl Machine {
             }
         }
         if free.len() < need {
-            return false; // the pool is busy; try again later
+            return Feed::Idle; // the pool is busy; try again later
         }
         for (k, (&idx, chunk)) in free.iter().zip(msg.chunks(152)).enumerate() {
             let w = map + 4 * (idx / 32);
@@ -999,15 +1045,60 @@ impl Machine {
         // allocates; the MIDI task's free posts it back).
         let credit = bus.peek32(p.midi_pool_sem);
         bus.poke32(p.midi_pool_sem, credit - 1);
+        self.usb_queue_send(pool + 160 * free[0], pc, level);
+        Feed::Call
+    }
+
+    /// Start a hand-over: `queue_send(usb_midi_queue, item)`, at an interrupt's
+    /// `level` or (None) at the idle task's own.
+    fn usb_queue_send(&mut self, item: u32, pc: u32, level: Option<u8>) {
+        let c = &mut self.cpu;
+        let saved = level.map(|l| {
+            let was = (c.sr, [c.d[0], c.d[1], c.a[0], c.a[1]]);
+            c.set_sr(c.sr & !0x0700 | (l as u16) << 8);
+            was
+        });
+        self.usb_push_call(self.prof.queue_send, &[self.prof.usb_midi_queue, item], pc, saved);
+    }
+
+    /// Call the OS's function `f` from the idle loop at `pc`.
+    fn usb_push_call(&mut self, f: u32, args: &[u32], pc: u32, saved: Option<(u16, [u32; 4])>) {
         let sp = self.cpu.a[7];
-        let bus = &mut self.cpu.bus;
-        bus.poke32(sp - 4, pool + 160 * free[0]);
-        bus.poke32(sp - 8, q);
-        bus.poke32(sp - 12, pc);
-        self.cpu.a[7] = sp - 12;
-        self.cpu.pc = p.queue_send;
-        self.usb_call = Some((sp, 2));
-        true
+        let mut at = sp;
+        for &v in args.iter().rev().chain([&pc]) {
+            at -= 4;
+            self.cpu.bus.poke32(at, v);
+        }
+        self.cpu.a[7] = at;
+        self.cpu.pc = f;
+        self.usb_call = Some(UsbCall { sp, args: args.len() as u32, saved });
+    }
+
+    /// Run until no USB MIDI hand-over is half done, starting no new one: a
+    /// snapshot does not carry one. Breakpoints passed on the way stay set and
+    /// are not reported.
+    pub(crate) fn finish_usb_call(&mut self) -> Result<(), String> {
+        if self.usb_call.is_none() {
+            return Ok(());
+        }
+        let end = self.now() + 100_000_000;
+        let breakpoints = std::mem::take(&mut self.breakpoints);
+        self.usb_hold = true;
+        let mut stop = Stop::Budget;
+        while self.usb_call.is_some() && self.now() < end && matches!(stop, Stop::Budget) {
+            stop = self.run_until(self.now() + 64);
+        }
+        self.usb_hold = false;
+        self.breakpoints = breakpoints;
+        match self.usb_call {
+            None => Ok(()),
+            Some(_) => Err(format!("a USB MIDI message is half handed over and does not finish ({stop:?})")),
+        }
+    }
+
+    /// Another machine state was loaded: it holds no hand-over.
+    pub(crate) fn forget_usb_call(&mut self) {
+        self.usb_call = None;
     }
 
     /// Handle a hooked PC. -> true to let the instruction there execute.
@@ -1061,7 +1152,7 @@ impl Machine {
         }
         if p.idle_spins.contains(&pc) {
             self.stats.idle_hits += 1;
-            if self.feed_usb_midi(pc) {
+            if self.feed_usb_midi(pc) != Feed::Idle {
                 return false;
             }
             if self.opts.fast_idle {
@@ -2061,3 +2152,7 @@ pub struct HeapProbe {
     pub max_live: u32,
     pub samples: u64,
 }
+
+#[cfg(test)]
+#[path = "usb_midi_tests.rs"]
+mod usb_midi_tests;
