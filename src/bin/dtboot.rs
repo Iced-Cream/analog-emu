@@ -823,7 +823,7 @@ fn main() {
         println!("card written back ({} sectors)", m.cpu.bus.io.esdhc.card.sectors.len());
     }
     if let Some(p) = &save {
-        dtemu::snapshot::save(&m, std::path::Path::new(p)).unwrap();
+        dtemu::snapshot::save(&mut m, std::path::Path::new(p)).unwrap();
         println!("saved {p} ({} bytes)", std::fs::metadata(p).unwrap().len());
     }
     let secs = t0.elapsed().as_secs_f64();

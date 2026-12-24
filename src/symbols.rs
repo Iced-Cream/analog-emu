@@ -164,6 +164,11 @@ pub struct Profile {
     pub boot_blob: (u32, u32),
     pub boot_ver: u32,
     pub boot_ver_flash: u32,
+    /// The interrupt source the USB driver's handler (INTC2 source 17) forces
+    /// to finish its transfers, as (controller, source): the level the OS gives
+    /// it is the one a USB MIDI message is handed over at
+    /// (`Machine::feed_usb_midi`). None: not confirmed for this image.
+    pub usb_soft_irq: Option<(usize, u8)>,
     /// Every `bra.b *` in the image: the RTOS idle points.
     pub idle_spins: Vec<u32>,
 }
@@ -352,6 +357,7 @@ impl Profile {
             boot_blob: (0, 0),
             boot_ver: 0,
             boot_ver_flash: 0,
+            usb_soft_irq: None,
             idle_spins,
         }
     }
@@ -462,6 +468,9 @@ impl Profile {
             boot_blob: (0, 0),
             boot_ver: 0,
             boot_ver_flash: 0,
+            // As 1.74: the same code at the same addresses but for its call
+            // targets, and the same level and handler once booted [measured].
+            usb_soft_irq: Some((1, 6)),
             idle_spins,
         }
     }
@@ -470,7 +479,7 @@ impl Profile {
     /// every code address a unique masked match, every data address unanimous;
     /// only the panel/flash/display functions after 0x40080000 moved (+0x6c)
     /// and the framebuffer pointers (+0x360).
-    fn rytm_174(sha256: String, idle_spins: Vec<u32>) -> Profile {
+    pub(crate) fn rytm_174(sha256: String, idle_spins: Vec<u32>) -> Profile {
         Profile {
             name: "Analog Rytm MKII OS 1.74",
             device: Device::RytmMk2,
@@ -533,6 +542,9 @@ impl Profile {
             boot_blob: (0, 0),
             boot_ver: 0,
             boot_ver_flash: 0,
+            // The handler forces INTC1 source 6 [code: set up at 0x40004ea4, level
+            // 4, handler 0x400050dc].
+            usb_soft_irq: Some((1, 6)),
             idle_spins,
         }
     }
@@ -604,6 +616,9 @@ impl Profile {
             boot_blob: (0, 0),
             boot_ver: 0,
             boot_ver_flash: 0,
+            // As the Rytm's [code: set up at 0x40005a84, level 4, handler
+            // 0x40005cbc].
+            usb_soft_irq: Some((1, 6)),
             idle_spins,
         }
     }
@@ -681,6 +696,7 @@ impl Profile {
             boot_blob: (0x4022_6EF0, 0x4023_3FC0),
             boot_ver: 0x4022_6EE8,
             boot_ver_flash: 0xFFF8,
+            usb_soft_irq: None,
             idle_spins,
         }
     }
@@ -754,6 +770,7 @@ impl Profile {
             boot_blob: (0x4028_C770, 0x402A_1B84),
             boot_ver: 0x4028_C768,
             boot_ver_flash: 0x1_FFF8,
+            usb_soft_irq: None,
             idle_spins,
         }
     }
@@ -826,6 +843,7 @@ impl Profile {
             boot_blob: (0, 0),
             boot_ver: 0,
             boot_ver_flash: 0,
+            usb_soft_irq: None,
             idle_spins,
         }
     }

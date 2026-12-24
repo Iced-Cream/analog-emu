@@ -147,7 +147,10 @@ struct DspSnap {
     stats: DspStats,
 }
 
-pub fn save(m: &Machine, path: &Path) -> std::io::Result<()> {
+/// Save `m`, first running it to the end of a USB MIDI hand-over under way (a
+/// few hundred instructions), as the format has no place for one.
+pub fn save(m: &mut Machine, path: &Path) -> std::io::Result<()> {
+    m.finish_usb_call().map_err(std::io::Error::other)?;
     let c = &m.cpu;
     let cpu = CpuState::of(c);
     let sparse = sparse_of(c);
@@ -257,6 +260,7 @@ pub fn load(m: &mut Machine, path: &Path) -> Result<(), String> {
     }
     c.cache_sync();
     m.stats = s.stats;
+    m.forget_usb_call();
     m.dsp = None;
     if let Some(d) = dsp {
         if !m.dsp_real() {

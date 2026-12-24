@@ -471,6 +471,14 @@ impl Io {
         self.irq_level = best;
     }
 
+    /// The level the OS gave an interrupt source, if it has set one and
+    /// unmasked the source.
+    pub fn source_level(&self, c: usize, s: u8) -> Option<u8> {
+        let i = &self.intc[c];
+        let level = i.icr[s as usize] & 7;
+        (level != 0 && i.imr >> s & 1 == 0).then_some(level)
+    }
+
     /// The CPU takes an interrupt: -> (vector, level) of the highest pending
     /// source above `ipl`. Ties go to the highest source number.
     pub fn ack_irq(&mut self, ipl: u8) -> Option<(u8, u8)> {

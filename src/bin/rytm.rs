@@ -510,7 +510,7 @@ fn emulate(
                 Ev::Save => {
                     save_card(&mut m, o);
                     if let Some(p) = &o.snapshot {
-                        match dtemu::snapshot::save(&m, p) {
+                        match dtemu::snapshot::save(&mut m, p) {
                             Ok(()) => eprintln!("saved {}", p.display()),
                             Err(e) => eprintln!("save failed: {e}"),
                         }
@@ -1052,7 +1052,7 @@ pub fn main() {
     }
     save_card(&mut m, &opts);
     if let Some(p) = &opts.snapshot {
-        match dtemu::snapshot::save(&m, p) {
+        match dtemu::snapshot::save(&mut m, p) {
             Ok(()) => eprintln!("saved {}", p.display()),
             Err(e) => eprintln!("save failed: {e}"),
         }
