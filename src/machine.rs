@@ -172,6 +172,12 @@ impl Machine {
             return Err(format!("MAIN OS loads at 0x{:08x}, expected 0x{MAIN_LOAD:08x}", os.entry.dest));
         }
         let prof = Profile::for_image(&os.data)?;
+        Self::with_profile(prof, &os.data, &fw.container, fw.section(7).map(|s| &s.data[..]), ddr_mb)
+    }
+
+    /// `new` from its parts: a profile, the MAIN OS image it is for, the
+    /// container for the flash and the Syntakt's section 7 (its second CPU).
+    fn with_profile(prof: Profile, image: &[u8], container: &[u8], section7: Option<&[u8]>, ddr_mb: usize) -> Result<Machine, String> {
         // The A4 MKI has 64 MB of DDR (ACR0 0x4003e020; its stack starts at
         // 0x44000000) [measured, docs/MK1-PORT.md].
         let ddr_mb = if prof.device == Device::A4Mk1 { 64 } else { ddr_mb };
@@ -180,13 +186,13 @@ impl Machine {
             bus.nor = Some(Default::default());
             bus.codec = Some(Default::default());
         }
-        bus.poke_bytes(MAIN_LOAD, &os.data);
+        bus.poke_bytes(MAIN_LOAD, image);
         // DTEMU_CACHE=1 (or =log): the I- and D-cache model (cache.rs). It
         // runs on the interpreter alone, without predecoded blocks.
         bus.cache = crate::cache::Caches::from_env().map(Box::new);
         let cached = bus.cache.is_some();
         if std::env::var_os("DTEMU_NO_ICACHE").is_none() && !cached {
-            bus.icache_enable(os.data.len() as u32);
+            bus.icache_enable(image.len() as u32);
         }
         // DTEMU_STRICT=1: unmapped pages and the SRAM mirror fault (bus.rs). It
         // runs on the interpreter, which reports the exact faulting PC.
@@ -217,7 +223,7 @@ impl Machine {
         if !prof.device.mk1() {
             let part = flash_part(prof.device);
             let mut flash = vec![0u8; part.size];
-            let c = &fw.container;
+            let c = container;
             flash[FLASH_SLOT..FLASH_SLOT + c.len()].copy_from_slice(c);
             cpu.bus.spi = Some(crate::spiflash::SpiFlash::with_part(flash, part));
         }
@@ -258,14 +264,14 @@ impl Machine {
             Device::Syntakt => {
                 // The second CPU's version word, as section 7 carries it at
                 // 0x4004005a (sent in its `HO HA`, 0x40000ecc) [measured].
-                let ver = fw.section(7).and_then(|s| s.data.get(0x3_FC5A..0x3_FC5C)).map_or(0, |b| u16::from_be_bytes([b[0], b[1]]));
+                let ver = section7.and_then(|s| s.get(0x3_FC5A..0x3_FC5C)).map_or(0, |b| u16::from_be_bytes([b[0], b[1]]));
                 let mut link = crate::syntakt::DspLink::new(ver);
                 // The second CPU runs section 7 unless the stand-in is asked
                 // for (DTEMU_SYNTAKT_DSP=stub).
                 let stub = std::env::var("DTEMU_SYNTAKT_DSP").is_ok_and(|v| v == "stub");
-                if let (false, Some(s7)) = (stub, fw.section(7)) {
-                    let p = crate::syntakt::DspProfile::for_image(&s7.data)?;
-                    m.dsp_image = s7.data.clone();
+                if let (false, Some(s7)) = (stub, section7) {
+                    let p = crate::syntakt::DspProfile::for_image(s7)?;
+                    m.dsp_image = s7.to_vec();
                     m.dsp_prof = Some(p);
                     link.real = true;
                 }
