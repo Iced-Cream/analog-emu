@@ -4,9 +4,10 @@
 //! and the peripherals. The machine is deterministic, so any difference is
 //! a compiler bug, found within one checkpoint interval.
 //!
-//!     jitcheck SNAPSHOT [--instr N] [--every N] [--from N]
+//!     jitcheck SNAPSHOT [--instr N] [--every N] [--from N] [--usb-midi]
 //!
-//! With no snapshot (`-`), both cold-boot from reset.
+//! With no snapshot (`-`), both cold-boot from reset. `--usb-midi`: both get
+//! the same USB MIDI messages at each checkpoint (short ones and a SysEx).
 
 use dtemu::firmware::Firmware;
 use dtemu::machine::Machine;
@@ -34,6 +35,16 @@ fn run_to(m: &mut Machine, t: u64) -> Option<String> {
         last = m.now();
     }
     None
+}
+
+/// One checkpoint's USB MIDI: notes, a CC, clock ticks, and a SysEx (the
+/// non-commercial ID, which the OS ignores) over several of its pool's blocks.
+fn usb_midi(k: u64) -> Vec<u8> {
+    let b = |n: u64| (n % 128) as u8;
+    let mut v = vec![0x90, b(k), 100, 0xF8, 0xB0, 95, b(3 * k), 0xF8, 0x80, b(k), 0, 0xF0, 0x7D];
+    v.extend((0..400).map(|n| b(k + n)));
+    v.push(0xF7);
+    v
 }
 
 fn machine(fw: &Firmware, snap: &str, jit: bool) -> Machine {
@@ -137,17 +148,19 @@ fn diff_cpu(x: &dtemu::cpu::Cpu, y: &dtemu::cpu::Cpu, who: &str) -> Vec<String> 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.is_empty() || args[0] == "-h" || args[0] == "--help" {
-        println!("usage: jitcheck SNAPSHOT|- [--instr N] [--every N] [--from N]");
+        println!("usage: jitcheck SNAPSHOT|- [--instr N] [--every N] [--from N] [--usb-midi]");
         return;
     }
     let snap = args[0].clone();
     let (mut instr, mut every, mut from) = (200_000_000u64, 10_000_000u64, 0u64);
+    let (mut midi, mut sent) = (false, 0u64);
     let mut it = args[1..].iter();
     while let Some(a) = it.next() {
         match a.as_str() {
             "--instr" => instr = num(it.next().unwrap()),
             "--every" => every = num(it.next().unwrap()),
             "--from" => from = num(it.next().unwrap()),
+            "--usb-midi" => midi = true,
             x => panic!("unknown option {x}"),
         }
     }
@@ -164,6 +177,11 @@ fn main() {
     let end = start + from + instr;
     while t < end {
         t = (t + every).min(end);
+        if midi {
+            a.usb_midi_send(&usb_midi(sent));
+            b.usb_midi_send(&usb_midi(sent));
+            sent += 1;
+        }
         let s = Instant::now();
         let wa = run_to(&mut a, t);
         ta += s.elapsed().as_secs_f64();
@@ -181,6 +199,9 @@ fn main() {
             }
             std::process::exit(1);
         }
+    }
+    if midi {
+        println!("usb midi: {sent} batches, {} messages still waiting", b.cpu.bus.io.usb_in.len());
     }
     println!("idle-skipped: interp {} jit {}", a.stats.idle_skipped, b.stats.idle_skipped);
     if let Some(d) = b.dsp.as_ref() {
